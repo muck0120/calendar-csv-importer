@@ -1,17 +1,383 @@
-<h2>Rectangle Creator</h2>
-<p>Count: <input id="count" type="number" value="5"></p>
-<button id="create">Create</button>
-<button id="cancel">Cancel</button>
-<script>
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Calendar CSV Importer</title>
+    <style>
+      :root {
+        color-scheme: light dark;
+        font-family: Inter, system-ui, sans-serif;
+        font-size: 12px;
+        color: var(--figma-color-text);
+        background: var(--figma-color-bg);
+      }
 
-document.getElementById('create').onclick = () => {
-  const textbox = document.getElementById('count');
-  const count = parseInt(textbox.value, 10);
-  parent.postMessage({ pluginMessage: { type: 'create-shapes', count } }, '*')
-}
+      * {
+        box-sizing: border-box;
+      }
 
-document.getElementById('cancel').onclick = () => {
-  parent.postMessage({ pluginMessage: { type: 'cancel' } }, '*')
-}
+      body {
+        margin: 0;
+        padding: 20px;
+      }
 
-</script>
+      h1 {
+        margin: 0 0 8px;
+        font-size: 18px;
+        line-height: 1.4;
+      }
+
+      p {
+        margin: 0;
+        line-height: 1.6;
+        color: var(--figma-color-text-secondary);
+      }
+
+      .drop-zone {
+        display: flex;
+        min-height: 164px;
+        margin-top: 18px;
+        padding: 24px;
+        align-items: center;
+        justify-content: center;
+        flex-direction: column;
+        gap: 10px;
+        text-align: center;
+        border: 1px dashed var(--figma-color-border-strong);
+        border-radius: 8px;
+        background: var(--figma-color-bg-secondary);
+        transition: border-color 120ms ease, background 120ms ease;
+        cursor: pointer;
+      }
+
+      .drop-zone.is-dragging {
+        border-color: var(--figma-color-border-brand-strong);
+        background: var(--figma-color-bg-brand-tertiary);
+      }
+
+      .drop-zone.is-disabled {
+        cursor: wait;
+        opacity: 0.6;
+      }
+
+      .drop-zone strong {
+        font-size: 13px;
+      }
+
+      .file-button,
+      .close-button {
+        min-height: 32px;
+        padding: 0 14px;
+        border: 0;
+        border-radius: 6px;
+        font: inherit;
+        font-weight: 600;
+        cursor: pointer;
+      }
+
+      .file-button {
+        color: var(--figma-color-text-onbrand);
+        background: var(--figma-color-bg-brand);
+      }
+
+      .file-button:hover {
+        background: var(--figma-color-bg-brand-hover);
+      }
+
+      .file-button:disabled {
+        cursor: wait;
+        opacity: 0.6;
+      }
+
+      #file-input {
+        display: none;
+      }
+
+      .status {
+        display: none;
+        margin-top: 16px;
+        padding: 12px;
+        border-radius: 6px;
+        background: var(--figma-color-bg-secondary);
+      }
+
+      .status.is-visible {
+        display: block;
+      }
+
+      .status-title {
+        margin: 0;
+        color: var(--figma-color-text);
+        font-weight: 600;
+      }
+
+      .summary {
+        display: grid;
+        grid-template-columns: 1fr 1fr;
+        gap: 6px 12px;
+        margin-top: 10px;
+      }
+
+      .errors {
+        max-height: 142px;
+        margin: 10px 0 0;
+        padding-left: 18px;
+        overflow: auto;
+        color: var(--figma-color-text-danger);
+      }
+
+      .footer {
+        display: flex;
+        justify-content: flex-end;
+        margin-top: 16px;
+      }
+
+      .close-button {
+        color: var(--figma-color-text);
+        background: var(--figma-color-bg-secondary);
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>Calendar CSV Importer</h1>
+      <p>更新する day をFigma上で複数選択してから、CSVを読み込んでください。</p>
+
+      <div id="drop-zone" class="drop-zone" role="button" tabindex="0">
+        <strong>CSVをここにドロップ</strong>
+        <span>または</span>
+        <button id="file-button" class="file-button" type="button">CSVを選択</button>
+        <input id="file-input" type="file" accept=".csv,text/csv" />
+      </div>
+
+      <section id="status" class="status" aria-live="polite">
+        <p id="status-title" class="status-title"></p>
+        <div id="summary" class="summary"></div>
+        <ul id="errors" class="errors"></ul>
+      </section>
+
+      <div class="footer">
+        <button id="close-button" class="close-button" type="button">閉じる</button>
+      </div>
+    </main>
+
+    <script>
+      const REQUIRED_HEADERS = [
+        'date',
+        'sun_short_title',
+        'sun_time',
+        'sun_url',
+        'moon_short_title',
+        'moon_time',
+        'moon_url',
+      ];
+
+      const dropZone = document.getElementById('drop-zone');
+      const fileButton = document.getElementById('file-button');
+      const fileInput = document.getElementById('file-input');
+      const closeButton = document.getElementById('close-button');
+      const status = document.getElementById('status');
+      const statusTitle = document.getElementById('status-title');
+      const summary = document.getElementById('summary');
+      const errors = document.getElementById('errors');
+      let isProcessing = false;
+
+      function parseCsv(source) {
+        const rows = [];
+        let row = [];
+        let field = '';
+        let inQuotes = false;
+
+        for (let index = 0; index < source.length; index += 1) {
+          const character = source[index];
+
+          if (inQuotes) {
+            if (character === '"') {
+              if (source[index + 1] === '"') {
+                field += '"';
+                index += 1;
+              } else {
+                inQuotes = false;
+              }
+            } else {
+              field += character;
+            }
+            continue;
+          }
+
+          if (character === '"') {
+            inQuotes = true;
+          } else if (character === ',') {
+            row.push(field);
+            field = '';
+          } else if (character === '\n') {
+            row.push(field);
+            rows.push(row);
+            row = [];
+            field = '';
+          } else if (character !== '\r') {
+            field += character;
+          }
+        }
+
+        if (inQuotes) throw new Error('閉じられていない引用符があります');
+        if (field !== '' || row.length > 0) {
+          row.push(field);
+          rows.push(row);
+        }
+
+        return rows.filter((values) => values.some((value) => value.trim() !== ''));
+      }
+
+      function toCalendarRows(csvRows) {
+        if (csvRows.length === 0) throw new Error('CSVが空です');
+
+        const headers = csvRows[0].map((header, index) =>
+          index === 0 ? header.replace(/^\uFEFF/, '').trim() : header.trim(),
+        );
+        const indexes = new Map(headers.map((header, index) => [header, index]));
+        const missingHeaders = REQUIRED_HEADERS.filter((header) => !indexes.has(header));
+        if (missingHeaders.length > 0) {
+          throw new Error(`必要な列がありません: ${missingHeaders.join(', ')}`);
+        }
+
+        const rows = [];
+        const warnings = [];
+        const seenDates = new Set();
+        const value = (values, key) => values[indexes.get(key)] ?? '';
+
+        for (let index = 1; index < csvRows.length; index += 1) {
+          const values = csvRows[index];
+          const sourceDate = value(values, 'date').trim();
+          const date = Number(sourceDate);
+
+          if (!Number.isInteger(date) || date < 1 || date > 31) {
+            warnings.push(`${index + 1}行目: date「${sourceDate}」が不正なためスキップしました`);
+            continue;
+          }
+          if (seenDates.has(date)) {
+            warnings.push(`${index + 1}行目: ${date}日のデータが重複しているためスキップしました`);
+            continue;
+          }
+
+          seenDates.add(date);
+          rows.push({
+            date,
+            sun_short_title: value(values, 'sun_short_title'),
+            sun_time: value(values, 'sun_time'),
+            sun_url: value(values, 'sun_url'),
+            moon_short_title: value(values, 'moon_short_title'),
+            moon_time: value(values, 'moon_time'),
+            moon_url: value(values, 'moon_url'),
+          });
+        }
+
+        if (rows.length === 0) throw new Error('反映可能な日付データがありません');
+        return { rows, warnings };
+      }
+
+      function setProcessing(processing, message) {
+        isProcessing = processing;
+        fileButton.disabled = processing;
+        dropZone.classList.toggle('is-disabled', processing);
+        status.classList.add('is-visible');
+        statusTitle.textContent = message;
+        summary.replaceChildren();
+        errors.replaceChildren();
+      }
+
+      function showError(message) {
+        setProcessing(false, 'CSVを読み込めませんでした');
+        const item = document.createElement('li');
+        item.textContent = message;
+        errors.appendChild(item);
+      }
+
+      async function importFile(file) {
+        if (isProcessing) return;
+        if (!file || (!file.name.toLowerCase().endsWith('.csv') && file.type !== 'text/csv')) {
+          showError('CSVファイルを選択してください');
+          return;
+        }
+
+        try {
+          setProcessing(true, `${file.name} を読み込んでいます…`);
+          const source = await file.text();
+          const parsed = toCalendarRows(parseCsv(source));
+          statusTitle.textContent = 'Figmaへ反映しています…';
+          parent.postMessage(
+            {
+              pluginMessage: {
+                type: 'import-calendar',
+                rows: parsed.rows,
+                warnings: parsed.warnings,
+              },
+            },
+            '*',
+          );
+        } catch (error) {
+          showError(error instanceof Error ? error.message : String(error));
+        } finally {
+          fileInput.value = '';
+        }
+      }
+
+      function addSummary(label, value) {
+        const labelElement = document.createElement('span');
+        const valueElement = document.createElement('strong');
+        labelElement.textContent = label;
+        valueElement.textContent = String(value);
+        summary.append(labelElement, valueElement);
+      }
+
+      function showResult(result) {
+        setProcessing(false, result.errors.length > 0 ? '反映が完了しました（警告あり）' : '反映が完了しました');
+        addSummary('選択したday', result.selectedDays);
+        addSummary('一致した日付', result.matchedDays);
+        addSummary('更新したタイトル', result.updatedTitles);
+        addSummary('更新した時間', result.updatedTimes);
+        addSummary('更新したリンク', result.updatedLinks);
+
+        for (const message of result.errors) {
+          const item = document.createElement('li');
+          item.textContent = message;
+          errors.appendChild(item);
+        }
+      }
+
+      fileButton.addEventListener('click', (event) => {
+        event.stopPropagation();
+        fileInput.click();
+      });
+      fileInput.addEventListener('click', (event) => event.stopPropagation());
+      fileInput.addEventListener('change', () => importFile(fileInput.files[0]));
+      dropZone.addEventListener('click', () => {
+        if (!isProcessing) fileInput.click();
+      });
+      dropZone.addEventListener('keydown', (event) => {
+        if (!isProcessing && (event.key === 'Enter' || event.key === ' ')) {
+          event.preventDefault();
+          fileInput.click();
+        }
+      });
+      dropZone.addEventListener('dragover', (event) => {
+        event.preventDefault();
+        if (!isProcessing) dropZone.classList.add('is-dragging');
+      });
+      dropZone.addEventListener('dragleave', () => dropZone.classList.remove('is-dragging'));
+      dropZone.addEventListener('drop', (event) => {
+        event.preventDefault();
+        dropZone.classList.remove('is-dragging');
+        importFile(event.dataTransfer.files[0]);
+      });
+      closeButton.addEventListener('click', () => {
+        parent.postMessage({ pluginMessage: { type: 'cancel' } }, '*');
+      });
+      window.onmessage = (event) => {
+        const message = event.data.pluginMessage;
+        if (message?.type === 'import-result') showResult(message);
+      };
+    </script>
+  </body>
+</html>
