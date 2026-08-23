@@ -1,40 +1,163 @@
-Below are the steps to get your plugin running. You can also find instructions at:
+# Calendar CSV Importer
 
-  https://www.figma.com/plugin-docs/plugin-quickstart-guide/
+CSVに記載された日ごとの朝・夜コンテンツを、Figma上で複数選択した日付コンポーネントへ流し込むFigmaプラグインです。
 
-This plugin template uses Typescript and NPM, two standard tools in creating JavaScript applications.
+年月、曜日、カレンダー全体のレイアウトは更新対象に含めません。Figma上で事前に作成・調整された日付コンポーネントの文言、時間、リンクのみを更新します。
 
-First, download Node.js which comes with NPM. This will allow you to install TypeScript and other
-libraries. You can find the download link here:
+## 想定する操作
 
-  https://nodejs.org/en/download/
+1. Figma上で、更新する `day` コンポーネントまたはインスタンスを複数選択する
+2. プラグインを起動する
+3. CSVをファイル選択またはドラッグ＆ドロップで読み込む
+4. CSVの読み込み後、選択中のコンポーネントへ即時反映する
+5. 処理完了後、更新結果とエラー一覧を表示する
 
-Next, install TypeScript using the command:
+反映前のプレビューや年月の入力は行いません。
 
-  npm install -g typescript
+## CSV形式
 
-Finally, in the directory of your plugin, get the latest type definitions for the plugin API by running:
+CSVは1日につき1行とし、次のヘッダーを使用します。
 
-  npm install --save-dev @figma/plugin-typings
+```csv
+date,sun_no,sun_title,sun_short_title,sun_time,sun_url,moon_no,moon_title,moon_short_title,moon_time,moon_url
+```
 
-If you are familiar with JavaScript, TypeScript will look very familiar. In fact, valid JavaScript code
-is already valid Typescript code.
+### 使用する列
 
-TypeScript adds type annotations to variables. This allows code editors such as Visual Studio Code
-to provide information about the Figma API while you are writing code, as well as help catch bugs
-you previously didn't notice.
+| CSV列              | 用途                                   |
+| ------------------ | -------------------------------------- |
+| `date`             | 対応する日付コンポーネントの特定       |
+| `sun_short_title`  | 朝コンテンツの表示文言                 |
+| `sun_time`         | 朝コンテンツの時間                     |
+| `sun_url`          | 朝コンテンツのタイトルに設定するリンク |
+| `moon_short_title` | 夜コンテンツの表示文言                 |
+| `moon_time`        | 夜コンテンツの時間                     |
+| `moon_url`         | 夜コンテンツのタイトルに設定するリンク |
 
-For more information, visit https://www.typescriptlang.org/
+`sun_no`、`sun_title`、`moon_no`、`moon_title` は現時点ではFigmaへの反映に使用しません。
 
-Using TypeScript requires a compiler to convert TypeScript (code.ts) into JavaScript (code.js)
-for the browser to run.
+## Figmaテンプレートの要件
 
-We recommend writing TypeScript code using Visual Studio code:
+日付コンポーネントのルートレイヤー名は `day` とします。確認済みの概略構造は次のとおりです。
 
-1. Download Visual Studio Code if you haven't already: https://code.visualstudio.com/.
-2. Open this directory in Visual Studio Code.
-3. Compile TypeScript to JavaScript: Run the "Terminal > Run Build Task..." menu item,
-    then select "npm: watch". You will have to do this again every time
-    you reopen Visual Studio Code.
+```text
+day
+├── date
+│   └── date
+└── contents
+    ├── content（朝）
+    │   ├── time
+    │   │   └── text
+    │   │       ├── sun_time
+    │   │       └── min
+    │   └── body
+    │       └── sun_short_title
+    └── content（夜）
+        ├── time
+        │   └── text
+        │       ├── moon_time
+        │       └── min
+        └── body
+            └── moon_short_title
+```
 
-That's it! Visual Studio Code will regenerate the JavaScript file every time you save.
+プラグインは各 `day` の子孫から、次のテキストレイヤー名を検索します。
+
+- `date`
+- `sun_time`
+- `sun_short_title`
+- `moon_time`
+- `moon_short_title`
+
+朝と夜の親レイヤーがどちらも `content` という名前でも、内部の固有テキストレイヤー名によって判別します。
+
+## 反映仕様
+
+### 日付の照合
+
+- 選択された各 `day` 内のテキストレイヤー `date` を読み取る
+- 読み取った日付とCSVの `date` が一致する行を反映する
+- Figma上の選択順には依存しない
+- CSVに存在しない日付は変更しない
+- 年月、曜日、日付そのものは変更しない
+
+### タイトル
+
+- 朝は `sun_short_title` を同名のFigmaテキストレイヤーへ反映する
+- 夜は `moon_short_title` を同名のFigmaテキストレイヤーへ反映する
+- タイトルが長い場合も、切り詰めや文字サイズの変更は行わず、そのまま反映する
+- `short_title` が空の場合、そのタイトルと既存リンクは変更しない
+
+### 時間
+
+- `sun_time` と `moon_time` は数値部分だけを同名のFigmaテキストレイヤーへ反映する
+- 例: CSVの `30` は `sun_time` に `30` として設定する
+- 既存の `min` レイヤーは変更しない
+- 時間が空または `0` の場合は、対象の時間テキストに `0` を設定する
+
+### リンク
+
+- `sun_url` は `sun_short_title` の文字列全体へ設定する
+- `moon_url` は `moon_short_title` の文字列全体へ設定する
+- `short_title` に値があり、対応するURLが空の場合は既存リンクを削除する
+- `short_title` が空の場合は既存タイトルと既存リンクを変更しない
+
+### 上書きとエラー
+
+- CSVに有効な値がある項目は、既存の文言、時間、リンクを上書きする
+- 一部の日付コンポーネントに不足レイヤーや不正なデータがあっても、処理可能な日付は反映する
+- 処理後に、更新件数と反映できなかった項目のエラー一覧を表示する
+
+## 実装方針
+
+### UI (`ui.html`)
+
+- ファイル選択
+- CSVのドラッグ＆ドロップ
+- CSVの解析と基本的な入力検証
+- 読み込みデータのプラグイン本体への送信
+- 処理結果とエラー一覧の表示
+
+CSV内の引用符、カンマ、改行を正しく扱えるよう、単純な `split(',')` ではなくCSV仕様に対応した解析処理を使用します。`manifest.json` では外部通信を許可していないため、CDNへ依存しない構成とします。
+
+### Plugin main (`code.ts`)
+
+- 現在のFigma選択内容を検証する
+- 選択された `day` コンポーネント／インスタンスを処理する
+- 各コンポーネント内の `date` とCSVの `date` を照合する
+- 対象テキストのフォントを読み込んでから文言を更新する
+- タイトル文字列へURLを設定または既存リンクを削除する
+- 日付ごとの成功・失敗を集計してUIへ返す
+
+インスタンス内部のテキストとリンクは、Figmaのオーバーライドとして更新します。必要に応じて、コンポーネントプロパティとして公開された値に対応します。
+
+## 開発環境
+
+```bash
+npm install
+npm run build
+```
+
+開発中にTypeScriptを継続的にコンパイルする場合:
+
+```bash
+npm run watch
+```
+
+Lint:
+
+```bash
+npm run lint
+```
+
+Figmaデスクトップアプリの **Plugins > Development > Import plugin from manifest...** から、このリポジトリの `manifest.json` を読み込んで実行します。
+
+## 初期実装の対象外
+
+- 年月の自動判定・更新
+- 曜日や日付の自動配置
+- カレンダー全体の生成
+- CSV読み込み前のプレビュー
+- タイトルの自動短縮
+- タイトルの文字サイズ自動調整
+- カレンダーの親フレームからの `day` 自動検出
